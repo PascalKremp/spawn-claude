@@ -82,7 +82,7 @@ reg_drop_ref() {
 # exit 0 = printed a ref, 2 = not found, 3 = ambiguous.
 reg_resolve() {
   case "$1" in
-    workspace:*|tmux:*) printf '%s' "$1"; return 0 ;;
+    workspace:*|tmux:*|t3:*) printf '%s' "$1"; return 0 ;;
   esac
   _matches=$(reg_list | awk -F'\t' -v n="$1" '$2 == n { print $3 }')
   [ -n "$_matches" ] || return 2
