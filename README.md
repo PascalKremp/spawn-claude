@@ -34,21 +34,28 @@ it, and shut it down.
 
 ## Requirements
 
-**tmux** (`brew install tmux` / `sudo apt install tmux`) — that's the portable path, and it
-works headless and over SSH. If you're on macOS with iTerm2, or inside
-[cmux](https://cmux.io), those are used instead automatically.
+Nothing extra if you use [T3 Code](https://t3.codes): when its server answers, sessions are
+started as T3 threads (the default). Otherwise **tmux** (`brew install tmux` /
+`sudo apt install tmux`) is the portable path, and it works headless and over SSH. If you're on
+macOS with iTerm2, or inside [cmux](https://cmux.io), those are used instead automatically.
 
 ## Backends
 
-|  | cmux | iTerm2 | tmux |
-|---|---|---|---|
-| Chosen when | you're inside cmux | macOS + iTerm2 installed | tmux on `PATH` |
-| Creates | unfocused workspace | new window | detached session |
-| Read / steer / wait / close | ✅ | ❌ | ✅ |
-| Needs a GUI | yes | yes | **no** |
+|  | T3 Code | cmux | iTerm2 | tmux |
+|---|---|---|---|---|
+| Chosen when | the T3 server answers (not for `--resume`/`--continue`) | you're inside cmux | macOS + iTerm2 installed | tmux on `PATH` |
+| Creates | thread in the T3 project | unfocused workspace | new window | detached session |
+| Read / steer / wait | ✅ | ✅ | ❌ | ✅ |
+| Close / key | ❌ (in the T3 app) | ✅ | ❌ | ✅ |
+| Needs a GUI | T3 app or `t3 serve` | yes | yes | **no** |
 
 `auto` tries them in that order, and fails with a clear message if none is available
-rather than guessing. Force one with `--terminal cmux|iterm|tmux|auto`.
+rather than guessing. Force one with `--terminal t3|cmux|iterm|tmux|auto`; `SPAWN_T3_DISABLE=1` skips T3.
+
+On T3 the prompt goes over stdin, `-m sonnet|opus|haiku|fable` maps to the Claude model slug,
+a folder outside any T3 project is added as a project first, and permissions/remote control are
+T3's own (the project's runtime mode). `read` shows the thread's latest messages, `tell` queues
+a message, `wait` returns when the thread is `idle`/`completed`, stopped, or needs input (`waiting` means busy on background work).
 
 The iTerm backend opens a visible window and is fire-and-forget — nothing addressable is
 recorded, so the lifecycle verbs don't apply to it.

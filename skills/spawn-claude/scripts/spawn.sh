@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Spawn a remote-controlled, yolo-mode Claude session in a new iTerm2 window
-# or an unfocused cmux workspace.
+# Spawn a Claude session: a T3 Code thread (default), or a remote-controlled,
+# yolo-mode Claude CLI session in an unfocused cmux workspace, a new iTerm2
+# window, or a detached tmux session.
 #
 # Usage:
 #   spawn.sh [options] <name> [prompt] [cwd]
@@ -19,8 +20,9 @@
 #       --cwd <dir>             Working directory (alternative to the positional form)
 #   -m, --model <model>         Model for the spawned session (e.g. sonnet, opus, haiku)
 #       --chrome                Enable Claude in Chrome in the spawned session (claude --chrome)
-#       --terminal <t>          Backend: cmux, iterm, or auto (default: auto — prefers
-#                               cmux when reachable, else iTerm; see SPAWN_TERMINAL below)
+#       --terminal <t>          Backend: t3, cmux, iterm, tmux, or auto (default: auto —
+#                               T3 when its server answers, else cmux, iTerm, tmux;
+#                               see SPAWN_TERMINAL below)
 #       --                      End of options; remaining args are positional
 #
 # Notes:
@@ -37,6 +39,9 @@
 #                      yes, true, on, 2, garbage — is treated as dry-run.
 #   SPAWN_TERMINAL     Same as --terminal; the flag wins if both are given.
 #   SPAWN_CHROME=1     Same as --chrome.
+#   SPAWN_T3_DISABLE=1 Make `auto` skip T3 Code (go straight to the terminal backends).
+#   SPAWN_T3_PROVIDER  T3 provider instance for --model (default claudeAgent).
+#   SPAWN_T3_BIN       Path of the t3 CLI (default: PATH, ~/.local/bin, ~/.t3/bin).
 #   SPAWN_NO_VERIFY=1  Skip the post-launch check (process-alive on iTerm,
 #                      RC-daemon health advisory on both). Best-effort, never fatal.
 #   SPAWN_WAIT_INTERVAL  Poll interval in seconds for `wait` (default 5).
@@ -92,6 +97,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib/cmux.sh"
 . "$SCRIPT_DIR/lib/iterm.sh"
 . "$SCRIPT_DIR/lib/tmux.sh"
+. "$SCRIPT_DIR/lib/t3.sh"
 
 # prune_stale_rows <name> — drop registry rows whose cmux workspace no longer
 # exists or whose live title no longer matches the row's name. Exit 0 on success (including "nothing to do"),
@@ -174,7 +180,7 @@ while [[ $# -gt 0 ]]; do
     --model=*)
       model="${1#*=}"; shift ;;
     --terminal)
-      if [[ $# -lt 2 ]]; then echo "Error: --terminal requires cmux, iterm, or auto" >&2; exit 1; fi
+      if [[ $# -lt 2 ]]; then echo "Error: --terminal requires t3, cmux, iterm, tmux, or auto" >&2; exit 1; fi
       terminal="$2"; shift 2 ;;
     --terminal=*)
       terminal="${1#*=}"; shift ;;
@@ -229,9 +235,14 @@ cwd=$(cd "$cwd" && pwd -P)
 # any global state (~/.claude.json) is touched, not after.
 case "$terminal" in
   auto)
-    # Preference order, most integrated first: cmux (we are inside one) ->
-    # iTerm (macOS, installed) -> tmux (portable, works headless and over SSH).
-    if cmux_available; then
+    # Preference order: T3 Code (default since 0.2.0: threads in the T3 app,
+    # remote control through T3) -> cmux (we are inside one) -> iTerm (macOS,
+    # installed) -> tmux (portable, works headless and over SSH).
+    # Resuming a Claude CLI transcript needs a terminal, so --resume/--continue
+    # skip T3 instead of failing.
+    if [[ -z "$resume_id" && "$do_continue" -eq 0 ]] && t3_available "$cwd"; then
+      backend=t3
+    elif cmux_available; then
       backend=cmux
     elif iterm_available; then
       backend=iterm
@@ -239,16 +250,57 @@ case "$terminal" in
       backend=tmux
     else
       echo "Error: no usable terminal backend found." >&2
-      echo "       Tried: cmux (not running), iTerm2 (not installed / not macOS)," >&2
+      echo "       Tried: T3 Code (server not answering), cmux (not running)," >&2
+      echo "       iTerm2 (not installed / not macOS)," >&2
       echo "       tmux (not on PATH)." >&2
       echo "       Install tmux for the portable backend, or pass --terminal explicitly." >&2
       exit 1
     fi ;;
+  t3)    backend=t3 ;;
   cmux)  backend=cmux ;;
   iterm) backend=iterm ;;
   tmux)  backend=tmux ;;
-  *) echo "Error: --terminal must be cmux, iterm, tmux, or auto" >&2; exit 1 ;;
+  *) echo "Error: --terminal must be t3, cmux, iterm, tmux, or auto" >&2; exit 1 ;;
 esac
+
+# T3 Code: a thread, not a terminal. Handled completely here, before anything
+# terminal-specific (trust dialog, claude binary, launcher files) runs.
+if [[ "$backend" = t3 ]]; then
+  if [[ -n "$resume_id" || "$do_continue" -eq 1 || "$fork" -eq 1 ]]; then
+    echo "Error: --resume/--continue/--fork resume a Claude CLI transcript, which T3 threads" >&2
+    echo "       cannot do. Use --terminal cmux|iterm|tmux (auto picks one for you)." >&2
+    exit 1
+  fi
+  if [[ "${SPAWN_CHROME:-0}" != 0 && -n "${SPAWN_CHROME:-}" ]]; then
+    echo "note: --chrome is ignored on T3 (threads use T3's own browser tools)." >&2
+  fi
+  if [[ "$dry_run" = 1 ]]; then
+    echo "backend: t3"
+    echo "cwd:     $cwd"
+    _margs=""
+    [[ -n "$model" ]] && _margs=" --provider ${SPAWN_T3_PROVIDER:-claudeAgent} --model $(t3_model_slug "$model")"
+    echo "t3:      thread start --json --title '$name'$_margs '$cwd' -   # message on stdin"
+    if [[ -n "$prompt" ]]; then
+      echo "message: $(printf '%s' "$prompt" | tr '\n' ' ' | cut -c1-200)"
+    else
+      echo "message: $(t3_default_message "$name")"
+    fi
+    exit 0
+  fi
+  ws=$(t3_spawn "$name" "$prompt" "$cwd" "$model") || exit 1
+  # Same non-fatal rule as the other backends: the thread already runs.
+  reg_drop_ref "$ws" || true
+  if ! reg_append "$name" "$ws" "t3:-" "$cwd"; then
+    echo "⚠ spawned $ws but failed to record it in the registry — use the ref '$ws' directly." >&2
+  fi
+  echo "✓ spawned $ws \"$name\" (cwd: $cwd)"
+  _link=$(t3_thread_link "$ws" || true)
+  [[ -n "$_link" ]] && echo "  open:  $_link"
+  echo "  read:  spawn.sh read $name"
+  echo "  tell:  spawn.sh tell $name \"<text>\""
+  echo "  wait:  spawn.sh wait $name"
+  exit 0
+fi
 
 # Pre-accept the workspace trust dialog for this directory so claude doesn't
 # block on the "Quick safety check" prompt. State lives in ~/.claude.json
@@ -405,6 +457,7 @@ require_cmux() {
 drv_of_ref() {
   case "$1" in
     tmux:*) printf 'tmux' ;;
+    t3:*)   printf 't3' ;;
     *)      printf 'cmux' ;;
   esac
 }
@@ -417,6 +470,11 @@ require_driver() {
     tmux)
       if ! tmux_available; then
         echo "Error: this session is a tmux session but tmux is not on PATH." >&2
+        exit 2
+      fi ;;
+    t3)
+      if ! t3_bin >/dev/null 2>&1; then
+        echo "Error: this session is a T3 Code thread but the t3 CLI was not found." >&2
         exit 2
       fi ;;
     *) require_cmux ;;
@@ -527,7 +585,10 @@ cmd_list() {
     # Reconcile with whichever backend owns the row. Same rule for both: a
     # row is dropped only when its session is DEFINITELY gone, never when the
     # backend merely failed to answer.
-    if [ "$(drv_of_ref "$ws")" = tmux ]; then
+    if [ "$(drv_of_ref "$ws")" = t3 ]; then
+      _te=0; t3_ws_exists "$ws" || _te=$?
+      if [ "$_te" -eq 1 ]; then reg_drop "$name" "$ws" || true; continue; fi
+    elif [ "$(drv_of_ref "$ws")" = tmux ]; then
       tmux_ws_exists "$ws"; _te=$?
       if [ "$_te" -eq 1 ]; then continue; fi
     elif [ "$_wl_rc" -eq 0 ] && ! cmux_ws_match "$_wl" "$ws"; then
@@ -557,9 +618,14 @@ cmd_read() {
   set -- read-screen --workspace "$ref"
   if [ -n "$lines" ]; then set -- "$@" --lines "$lines"; fi
   if [ "$scrollback" -eq 1 ]; then set -- "$@" --scrollback; fi
-  if [ "$dry" = 1 ]; then echo "cmux $*"; return 0; fi
+  if [ "$dry" = 1 ]; then
+    if [ "$(drv_of_ref "$ref")" = t3 ]; then echo "t3 thread show --messages ${lines:-5} ${ref#t3:}"; else echo "cmux $*"; fi
+    return 0
+  fi
   require_driver "$ref"
-  if [ "$(drv_of_ref "$ref")" = tmux ]; then
+  if [ "$(drv_of_ref "$ref")" = t3 ]; then
+    t3_read "$ref" "$lines"
+  elif [ "$(drv_of_ref "$ref")" = tmux ]; then
     tmux_read "$ref" "$lines" "$scrollback"
   else
     cmux_run "$@"
@@ -590,11 +656,19 @@ cmd_tell() {
   [ -n "$target" ] && [ -n "$text" ] || { echo "Usage: spawn.sh tell <target> <text>" >&2; exit 1; }
   ref=$(resolve_or_die "$target")
   if [ "$dry" = 1 ]; then
+    if [ "$(drv_of_ref "$ref")" = t3 ]; then
+      echo "t3 thread send ${ref#t3:} -   # stdin: $text"
+      return 0
+    fi
     echo "cmux send --workspace $ref -- $text"
     echo "cmux send-key --workspace $ref enter"
     return 0
   fi
   require_driver "$ref"
+  if [ "$(drv_of_ref "$ref")" = t3 ]; then
+    t3_tell "$ref" "$text"
+    return
+  fi
   if [ "$(drv_of_ref "$ref")" = tmux ]; then
     tmux_tell "$ref" "$text"
     return
@@ -624,6 +698,11 @@ cmd_key() {
   done
   [ -n "$target" ] && [ -n "$key" ] || { echo "Usage: spawn.sh key <target> <key>" >&2; exit 1; }
   ref=$(resolve_or_die "$target")
+  if [ "$(drv_of_ref "$ref")" = t3 ]; then
+    echo "Error: T3 threads take no key input — the t3 CLI has no interrupt command." >&2
+    echo "       Stop the thread in the T3 app, or send a message: spawn.sh tell $target \"stop\"" >&2
+    exit 1
+  fi
   if [ "$dry" = 1 ]; then echo "cmux send-key --workspace $ref $key"; return 0; fi
   require_driver "$ref"
   if [ "$(drv_of_ref "$ref")" = tmux ]; then
@@ -665,10 +744,39 @@ cmd_wait() {
   interval="${SPAWN_WAIT_INTERVAL:-5}"
   require_positive_int "$interval" "SPAWN_WAIT_INTERVAL"
   if [ "$dry" = 1 ]; then
-    echo "poll: cmux list-status --workspace $ref every ${interval}s for claude_code=Idle, timeout ${timeout}s"
+    if [ "$(drv_of_ref "$ref")" = t3 ]; then
+      echo "poll: t3 thread show --json ${ref#t3:} every ${interval}s until status idle|completed (or stopped / needs input), timeout ${timeout}s"
+    else
+      echo "poll: cmux list-status --workspace $ref every ${interval}s for claude_code=Idle, timeout ${timeout}s"
+    fi
     return 0
   fi
   require_driver "$ref"
+
+  # T3 reports the thread state itself, so `wait` means the same as on cmux:
+  # idle, ready for input. Observed values (2026-12): running; waiting = still
+  # busy on its own background tasks/subagents (also right after start);
+  # completed / idle = done. Anything naming input/approval/answer means it
+  # asks the user something. Unknown values keep polling — never a false ✓.
+  if [ "$(drv_of_ref "$ref")" = t3 ]; then
+    elapsed=0
+    while [ "$elapsed" -lt "$timeout" ]; do
+      _rc=0; _st=$(t3_thread_status "$ref") || _rc=$?
+      if [ "$_rc" -eq 1 ]; then echo "Error: thread $ref no longer exists" >&2; return 2; fi
+      case "$_st" in
+        idle|completed|done)
+          echo "✓ $target is idle ($_st)"; return 0 ;;
+        failed|error|errored|interrupted|cancelled|canceled|stopped)
+          echo "✓ $target stopped: $_st (see: spawn.sh read $target)"; return 0 ;;
+        *input*|*approval*|*answer*|*question*)
+          echo "✓ $target needs an answer ($_st) — open it in T3 or: spawn.sh tell $target \"…\""; return 0 ;;
+      esac
+      sleep "$interval"
+      elapsed=$((elapsed + 10#$interval))
+    done
+    echo "⚠ timed out after ${timeout}s waiting for $target (last status: ${_st:-unknown})" >&2
+    return 124
+  fi
 
   # tmux has no equivalent of cmux's hook-fed claude_code=Idle|Running status,
   # so on that backend `wait` polls for COMPLETION — the claude process having
@@ -737,6 +845,12 @@ cmd_close() {
   done
   [ -n "$target" ] || { echo "Usage: spawn.sh close <target>" >&2; exit 1; }
   ref=$(resolve_or_die "$target")
+  if [ "$(drv_of_ref "$ref")" = t3 ]; then
+    echo "Error: the t3 CLI cannot close or archive a thread. Settle it in the T3 app:" >&2
+    _l=$(t3_thread_link "$ref" 2>/dev/null || true)
+    echo "       ${_l:-$ref}" >&2
+    exit 1
+  fi
   if [ "$dry" = 1 ]; then echo "cmux workspace close $ref"; return 0; fi
   require_driver "$ref"
   if [ "$(drv_of_ref "$ref")" = tmux ]; then
@@ -759,13 +873,16 @@ spawn.sh — spawn and manage background Claude sessions.
   spawn.sh close <target>
   spawn.sh help
 
-<target> is the name you passed to spawn, or a cmux ref (workspace:94).
+<target> is the name you passed to spawn, or a ref (t3:<threadId>, workspace:94,
+tmux:spawn-x).
 
 spawn options:
   -r, --resume <id>   -c, --continue   --fork   --cwd <dir>
-  -m, --model <m>     --terminal cmux|iterm|auto   --dry-run
+  -m, --model <m>     --terminal t3|cmux|iterm|tmux|auto   --dry-run
 
-Everything except `spawn` requires a cmux session.
+Default backend: T3 Code (a thread in the T3 app) when its server answers,
+else cmux, iTerm, tmux. Lifecycle verbs work on T3, cmux and tmux sessions;
+on T3, `key` and `close` are refused (no CLI for them — use the app).
 
 Compatibility: if the first argument is not a verb, the whole command line is
 treated as `spawn <args>`. A session whose NAME collides with a verb must be

@@ -41,15 +41,20 @@ funktioniert auch ohne GUI und über SSH. Unter macOS mit iTerm2 oder innerhalb 
 
 ## Backends
 
-|  | cmux | iTerm2 | tmux |
-|---|---|---|---|
-| Wird gewählt, wenn | du in cmux bist | macOS + iTerm2 installiert | tmux im `PATH` |
-| Erzeugt | unfokussierten Workspace | neues Fenster | abgekoppelte Session |
-| Lesen / steuern / warten / schließen | ✅ | ❌ | ✅ |
-| Braucht eine GUI | ja | ja | **nein** |
+|  | T3 Code | cmux | iTerm2 | tmux |
+|---|---|---|---|---|
+| Wird gewählt, wenn | der T3-Server antwortet (nicht bei `--resume`/`--continue`) | du in cmux bist | macOS + iTerm2 installiert | tmux im `PATH` |
+| Erzeugt | Thread im T3-Projekt | unfokussierten Workspace | neues Fenster | abgekoppelte Session |
+| Lesen / steuern / warten / schließen | ✅ (ohne close/key) | ✅ | ❌ | ✅ |
+| Braucht eine GUI | T3-App oder `t3 serve` | ja | ja | **nein** |
 
 `auto` probiert sie in dieser Reihenfolge und bricht mit einer klaren Meldung ab, wenn
-keines verfügbar ist, statt zu raten. Erzwingen mit `--terminal cmux|iterm|tmux|auto`.
+keines verfügbar ist, statt zu raten. Erzwingen mit `--terminal t3|cmux|iterm|tmux|auto`; `SPAWN_T3_DISABLE=1` überspringt T3.
+
+**T3 Code ist Standard:** Antwortet der T3-Server, startet ein Thread (`t3 thread start`) im
+T3-Projekt des Ordners (Ordner ohne Projekt wird vorher als Projekt angelegt). Prompt per stdin,
+`-m sonnet|opus|haiku|fable` → Claude-Modell, Rechte und Fernsteuerung regelt T3. `read`, `tell`
+und `wait` funktionieren; `key` und `close` nicht (kein CLI-Befehl, im T3-App erledigen).
 
 Das iTerm-Backend öffnet ein sichtbares Fenster und ist „abschicken und vergessen" — es
 wird nichts Adressierbares gespeichert, die Lifecycle-Befehle gelten dort also nicht.

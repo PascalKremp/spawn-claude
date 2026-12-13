@@ -1,11 +1,11 @@
 ---
 name: spawn-claude
-description: Spawn and manage background Claude Code sessions with remote control (`--rc`), a named task (`--name`), and yolo mode (`--dangerously-skip-permissions`). Inside cmux it spawns an unfocused cmux workspace (inheriting cmux status, notifications and feed); otherwise it uses a new iTerm2 window on macOS, or a detached tmux session anywhere else. On the cmux and tmux backends it can then list, read, steer, wait on, and close those sessions. Use when the user asks to "spawn claude", "open a new claude session", "launch claude in a new terminal", "kick off a background claude task", "resume/continue a session in a new window", "check on a spawned session", "send a follow-up to a background session", "wait for a background session to finish", or anything equivalent. Accepts a task name, an optional prompt to seed (or continue) the session, an optional working directory (defaults to current `$PWD`), and can resume an existing conversation by session id (`--resume`) or the most recent one (`--continue`), optionally forking it (`--fork`).
+description: Spawn and manage background Claude Code sessions. Default is a T3 Code thread (`t3 thread start`, shows up in the T3 app) whenever the T3 server answers; otherwise a remote-controlled (`--rc`), yolo-mode (`--dangerously-skip-permissions`) Claude CLI session in an unfocused cmux workspace, a new iTerm2 window on macOS, or a detached tmux session anywhere else. On T3, cmux and tmux it can then list, read, steer and wait on those sessions (close: cmux/tmux). Use when the user asks to "spawn claude", "open a new claude session", "launch claude in a new terminal", "kick off a background claude task", "resume/continue a session in a new window", "check on a spawned session", "send a follow-up to a background session", "wait for a background session to finish", or anything equivalent. Accepts a task name, an optional prompt to seed (or continue) the session, an optional working directory (defaults to current `$PWD`), and can resume an existing conversation by session id (`--resume`) or the most recent one (`--continue`), optionally forking it (`--fork`).
 ---
 
 # spawn-claude
 
-Launches a remote-controlled (`--rc`), yolo-mode (`--dangerously-skip-permissions`) Claude Code session — either a brand-new conversation or a **resumed/continued** one — in one of three backends, and (cmux and tmux) can subsequently list, read, steer, wait on, and close it.
+Launches a Claude session in one of four backends. **Default: a T3 Code thread** (see "T3 Code" below). Otherwise a remote-controlled (`--rc`), yolo-mode (`--dangerously-skip-permissions`) Claude Code CLI session — either a brand-new conversation or a **resumed/continued** one — in cmux, iTerm2 or tmux. On T3, cmux and tmux it can subsequently list, read, steer and wait on it (close: cmux and tmux).
 
 ## Usage
 
@@ -27,7 +27,7 @@ Options (continue an existing conversation instead of starting fresh):
 - `--cwd <dir>` — working directory (alternative to the positional `[cwd]`).
 - `-m, --model <model>` — model for the spawned session (e.g. `sonnet`, `opus`, `haiku`).
 - `--chrome` — enable Claude in Chrome in the spawned session (`claude --chrome`); same as `SPAWN_CHROME=1`.
-- `--terminal cmux|iterm|tmux|auto` — force a backend (see Backends below). Default `auto`.
+- `--terminal t3|cmux|iterm|tmux|auto` — force a backend (see Backends below). Default `auto` (T3 first).
 - `--dry-run` — print the resolved backend, `cwd`, and the exact command(s) that would run, then exit without touching cmux, iTerm, or `~/.claude.json`. Use to verify before launching.
 - `--` — end of options; everything after is positional (use when a prompt starts with `-`).
 
@@ -40,17 +40,45 @@ The script handles single-quote escaping for both the shell command and the embe
 
 ## Backends
 
-| | cmux | iTerm2 | tmux |
-|---|---|---|---|
-| Chosen when | `$CMUX_SOCKET_PATH` is set and `cmux ping` succeeds | macOS with iTerm2 installed | tmux is on `PATH` |
-| Creates | an unfocused workspace in the current cmux window | a new OS window | a detached session |
-| cmux hooks | inherited (status, progress, feed, notifications, auto-name, session restore) | none | none |
-| Lifecycle verbs (`list`/`read`/`tell`/`key`/`wait`/`close`) | supported | not supported — nothing addressable is recorded for a window | supported |
-| Needs a GUI | yes (cmux app) | yes | **no** — works headless and over SSH |
+| | T3 Code (default) | cmux | iTerm2 | tmux |
+|---|---|---|---|---|
+| Chosen when | `t3` CLI found and its server answers; not for `--resume`/`--continue` | `$CMUX_SOCKET_PATH` is set and `cmux ping` succeeds | macOS with iTerm2 installed | tmux is on `PATH` |
+| Creates | a thread in the T3 project of `cwd` | an unfocused workspace in the current cmux window | a new OS window | a detached session |
+| cmux hooks | — | inherited (status, progress, feed, notifications, auto-name, session restore) | none | none |
+| Lifecycle verbs | `list`/`read`/`tell`/`wait`; `key`/`close` refused (no CLI) | all | not supported — nothing addressable is recorded for a window | all |
+| Needs a GUI | T3 app or `t3 serve` | yes (cmux app) | yes | **no** — works headless and over SSH |
 
-`auto` tries them in that order. Force one with `--terminal cmux|iterm|tmux|auto` or the
-`SPAWN_TERMINAL` env var (the flag wins if both are given). If none is available, `auto`
+`auto` tries them in that order. Force one with `--terminal t3|cmux|iterm|tmux|auto` or the
+`SPAWN_TERMINAL` env var (the flag wins if both are given). `SPAWN_T3_DISABLE=1` makes `auto` skip T3. If none is available, `auto`
 fails with an explicit message rather than guessing.
+
+## T3 Code (default backend)
+
+When the [T3 Code](https://t3.codes) server answers (desktop app open or `t3 serve` running),
+`auto` starts a **T3 thread** instead of a terminal session: `t3 thread start` in the project
+that contains `cwd`, titled with `<name>`. It then appears in the T3 app and on app.t3.codes;
+the spawn prints that link.
+
+- **Project:** a folder inside an existing T3 project joins that project; a folder outside any
+  project is added as a new project first (`t3 project add`).
+- **Prompt:** sent over stdin, so any length or quoting works. With no prompt the thread gets
+  a neutral "reply ready and wait for instructions" line, because a T3 thread always starts with a message.
+- **Model:** `-m opus|sonnet|haiku|fable` maps to the current Claude slugs with provider
+  `claudeAgent` (`SPAWN_T3_PROVIDER` overrides); any other value is passed through as the slug.
+  Without `-m` the project's default model runs.
+- **Permissions and remote control** are T3's own: the thread runs in the project's runtime mode
+  (e.g. `full-access`) and is remote-controllable through T3. `--rc`,
+  `--dangerously-skip-permissions` and the trust dialog do not apply.
+- **Not on T3:** `--resume`/`--continue`/`--fork` resume a Claude CLI transcript, so `auto`
+  skips T3 for them and uses cmux/iTerm/tmux; `--terminal t3` refuses them. `--chrome` is
+  ignored with a note (T3 threads have their own browser tools).
+- **Lifecycle:** `list`, `read` (= `t3 thread show --messages N`, the real conversation, not a
+  screen), `tell` (= `t3 thread send`; a busy thread gets it as its next turn) and `wait` (polls
+  the thread status until `idle`/`completed`, a stopped run, or a status asking for input;
+  `running` and `waiting` — busy on its own background tasks or subagents — keep it polling) work. `key` and `close`
+  are refused: the t3 CLI has no interrupt or archive command, so stop or settle the thread in the app.
+- Opt out for one call with `--terminal cmux|iterm|tmux`, or everywhere with `SPAWN_T3_DISABLE=1`.
+  Refs look like `t3:<threadId>`.
 
 **tmux is the portable backend.** It is what makes this work on Linux, in a container, or
 over SSH, and it supports the same lifecycle verbs as cmux because a detached session is
@@ -65,7 +93,7 @@ reported honestly rather than faked with a screen-scrape.
 
 **Why the backends invoke `claude` differently.** The cmux backend emits **bare `claude`**; in a cmux workspace shell that resolves function → per-surface shim → `cmux-claude-wrapper`, which injects cmux's hook set. The iTerm and tmux backends emit the **absolute path** to the `claude` binary, because its spawned `zsh -l` sources `.zprofile` but not `.zshrc`, so PATH additions like `~/.local/bin` are missing and bare `claude` would fail with "command not found". Both are correct for their backend — this is not an inconsistency to "fix".
 
-## Managing a running spawn (cmux and tmux)
+## Managing a running spawn (T3, cmux and tmux)
 
 ```bash
 scripts/spawn.sh list                            # live spawns: ref, name, cwd
@@ -76,7 +104,7 @@ scripts/spawn.sh wait  refactor-auth --timeout 600
 scripts/spawn.sh close refactor-auth
 ```
 
-`<target>` is the name you passed to `spawn`, or a raw cmux ref (`workspace:94`).
+`<target>` is the name you passed to `spawn`, or a raw ref (`t3:<threadId>`, `workspace:94`, `tmux:spawn-x`). On T3 rows the verbs map to the t3 CLI as described in "T3 Code" above; the notes below on `read`/`wait` describe cmux.
 
 - `read` shows only the **current viewport** of the Claude TUI (`cmux read-screen` under the hood) — for an idle session that's essentially just the input box, not the completed conversation. `--lines`/`--scrollback` don't recover it either; a full-screen TUI doesn't leave finished turns in scrollback the way a plain shell would. Use `read` to watch a session **while it's working** (spinner, in-progress output, current state). For the actual conversation once it's done, the transcript on disk is authoritative — see "Finding a session id to resume" below for where it lives and how to browse it. This is a property of how the TUI renders, not a bug in `read`.
 - `tell` requires the message as a single, quoted argument — an unquoted multi-word message is refused with a usage error rather than silently truncated or joined, since guessing wrong would deliver mangled text to a live autonomous session.

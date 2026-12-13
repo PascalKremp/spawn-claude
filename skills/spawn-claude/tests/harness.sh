@@ -7,6 +7,12 @@
 # `SPAWN_DRY_RUN=0 "$S" spawn ...` for that one call.
 export SPAWN_DRY_RUN=1
 
+# T3 Code is the default backend when its server answers. On a developer
+# machine it usually does, which would make every `auto` test depend on
+# whether the T3 app happens to be open. Tests opt back in explicitly
+# (test-t3.sh unsets this and points SPAWN_T3_BIN at a stub).
+export SPAWN_T3_DISABLE=1
+
 TESTS_RUN=0
 TESTS_FAILED=0
 
